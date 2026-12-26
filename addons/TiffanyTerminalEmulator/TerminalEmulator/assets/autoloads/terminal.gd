@@ -14,7 +14,20 @@ var variables := {
 
 var folder_path: String = self.get_script().resource_path.get_base_dir().get_base_dir().get_base_dir()
 var AppRegistry: Dictionary =  preload("res://addons/TiffanyTerminalEmulator/TerminalEmulator/registries/app_registry.gd").new().APPLICATIONS
-var hostname: String = "TiffanysLaptop"
+var hostname: String = "computer": 
+		get:
+			if !FileAccess.file_exists("user://FILESYSTEM/etc/hostname") && FileAccess.get_file_as_string("user://FILESYSTEM/etc/hostname").is_empty():
+				fs.root.refresh()
+				var f = FileAccess.open("user://FILESYSTEM/etc/hostname", FileAccess.WRITE)
+				f.store_string("computer")
+				return "computer"
+				if f:
+					f.close()
+			else:
+				var f = FileAccess.open("user://FILESYSTEM/etc/hostname", FileAccess.READ)
+				return f.get_as_text()
+				if f:
+					f.close()
 
 var ttys: Dictionary[int, TTYSession] = {}: 
 	set(v):
@@ -24,6 +37,7 @@ class Account:
 	var account_name: String = ""
 	var password: String = ""
 	var privilege_level: privileges = privileges.RESTRICTED
+	var terminal_environment: TerminalEnvironment = TerminalEnvironment.new()
 
 func setup_account(account_name: String, password: String, privilege_level: privileges) -> Account:
 	var acc: Account = Account.new()
@@ -57,33 +71,23 @@ func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute("user://FILESYSTEM/usr/bin")
 	DirAccess.make_dir_recursive_absolute("user://FILESYSTEM/etc")
 	DirAccess.make_dir_recursive_absolute("user://FILESYSTEM/home/")
+
 	for user in accounts.keys():
 		if user == "root":
 			continue
 		var home: String = "user://FILESYSTEM/home/".path_join(user)
 		DirAccess.make_dir_recursive_absolute(home)
+		accounts[user].terminal_environment.set_var("HOME", "/home/".path_join(user))
 		if !FileAccess.file_exists(home.path_join(".rc")):
 			var f = FileAccess.open(home.path_join(".rc"), FileAccess.WRITE)
 			if f:
 				f.close()
 			else:
 				print(".rc was not made.")
-				pass
+
 		var folders: Array = ["Documents", "Downloads", "Desktop", "Music", "Pictures", "Projects", "Public", "Templates", "Videos"]
 		for folder in folders:
 			DirAccess.make_dir_recursive_absolute(home.path_join(folder))
-
-	if !FileAccess.file_exists("user://FILESYSTEM/etc/hostname") && FileAccess.get_file_as_string("user://FILESYSTEM/etc/hostname").is_empty():
-		fs.root.refresh()
-		var f = FileAccess.open("user://FILESYSTEM/etc/hostname", FileAccess.WRITE)
-		f.store_string(hostname)
-		if f:
-			f.close()
-	else:
-		var f = FileAccess.open("user://FILESYSTEM/etc/hostname", FileAccess.READ)
-		hostname = f.get_as_text()
-		if f:
-			f.close()
 
 	if !Engine.is_editor_hint():
 		var usr: FSDirectoryNode = string_to_fsnode("/usr/bin/", null)
@@ -95,7 +99,7 @@ func _ready() -> void:
 			file.fs_name = key
 			file.real_path = path
 			usr.add_child(file)
-		
+
 		print("FILESYSTEM folder: ", ProjectSettings.globalize_path("user://FILESYSTEM"))
 		var system_password =  profiles["root"][0]
 		use_tty(0, self, "root", system_password)
@@ -138,7 +142,7 @@ func run_command(profile: String, tty_number: int, command : String):
 		return
 	if command.is_empty():
 		command_run.emit(tty_number, "")
-	var split_command := parse_command(command)
+	var split_command := parse_command(command, tty_number)
 
 	for i in range(split_command.size()):
 		var s = split_command[i]
@@ -158,7 +162,7 @@ func run_command(profile: String, tty_number: int, command : String):
 	return error
 
 
-func parse_command(input: String) -> Array:
+func parse_command(input: String, tty_number: int) -> Array:
 	var args: Array = []
 	var current := ""
 
@@ -220,7 +224,8 @@ func parse_command(input: String) -> Array:
 	for i in range(args.size()):
 		var s = args[i]
 		if s.begins_with("$"):
-			var v = variables.get(s.substr(1), s)
+			print(ttys[tty_number].environment.variables)
+			var v = ttys[tty_number].environment.variables.get(s.substr(1), s)
 			if v is Callable:
 				s = str(v.call())
 			else:
@@ -356,7 +361,7 @@ func use_tty(tty_number:int, terminal_interface:Node, profile:String = "guest", 
 		guest_session.active = false
 		tty.emit()
 		return {"tty": tty_number, "profile": null, "file": guest_session.current_directory}
-		
+
 	var session = _create_session(tty_number, terminal_interface, profile)
 	
 	if "tty_session" in terminal_interface:
@@ -366,7 +371,7 @@ func use_tty(tty_number:int, terminal_interface:Node, profile:String = "guest", 
 	return {"tty": tty_number, "profile": profile, "file": session.current_directory}
 
 func _create_session(tty_number:int, terminal_interface:Node, profile:String, logged_in: bool = true) -> TTYSession:
-
+	var terminal_environment: TerminalEnvironment = accounts[profile].terminal_environment
 	var session := TTYSession.new()
 
 	session.initialize(
@@ -385,6 +390,12 @@ func _create_session(tty_number:int, terminal_interface:Node, profile:String, lo
 		[get_script().resource_path.get_base_dir().get_base_dir().path_join("assets/applications"),
 			"user://usr/bin"]
 	)
+
+	if terminal_environment is TerminalEnvironment:
+		for variable in terminal_environment.variables.keys():
+			session.environment.set_var(variable, terminal_environment.variables[variable])
+	if terminal_environment.variables.keys().has("HOME"):
+		session.current_directory = string_to_fsnode(terminal_environment.variables["HOME"], session).get_path()
 
 	ttys[tty_number] = session
 
@@ -447,6 +458,9 @@ func string_to_fsnode(string_path: String, session: TTYSession) -> FSNode:
 			string_path = string_path.substr(2)
 		if string_path == ".":
 			return current_dir
+		if string_path.begins_with("~"):
+			string_path = str(session.environment.get_var("HOME")).path_join(string_path.substr(1))
+			print(string_path)
 
 	var string_array: Array = string_path.split("/", false)
 
@@ -464,6 +478,10 @@ func string_to_fsnode(string_path: String, session: TTYSession) -> FSNode:
 			if current_dir.parent_node != null:
 				current_dir = current_dir.parent_node
 			continue
+		
+		if n == "~":
+			# no weird ~ paths
+			return null
 
 		current_dir.ensure_loaded()
 

@@ -120,6 +120,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if not get_window().has_focus():
+		caret.is_blinking_allowed = false
 	max_columns = int(floor(get_rect().size.x / _font_width))
 	max_rows = int(floor(get_rect().size.y / _font_height))
 
@@ -229,6 +231,9 @@ func insert_char_at_caret(character: String, color: Color = default_text_color, 
 	caret_logical_index_x += 1
 	if should_update:
 		recreate_display_lines_since_last_input_only()
+
+
+
 
 
 func navigate_history_up() -> void:
@@ -390,7 +395,15 @@ func _write_prompt(is_primary_prompt: bool) -> void:
 	var prompt_text: String
 	if is_primary_prompt:
 		if logged_in:
-			var fin_text = primary_prompt_text.replace("\\W", Terminal.get_fs_path(get_node(tty_session.current_directory)))
+			var file_path: String
+			var home = Terminal.ttys[tty_variables["tty"]].environment.get_var("HOME")
+			if Terminal.get_fs_path(get_node(tty_session.current_directory)).begins_with(home):
+				file_path = "~".path_join(Terminal.get_fs_path(get_node(tty_session.current_directory)).substr(home.length()))
+				if file_path == "~/":
+					file_path = "~"
+			else:
+				file_path = Terminal.get_fs_path(get_node(tty_session.current_directory))
+			var fin_text = primary_prompt_text.replace("\\W", file_path)
 			fin_text = fin_text.replace("\\u", tty_variables["profile"])
 			fin_text = fin_text.replace("\\h", hostname)
 			fin_text = fin_text.replace("\\$", "$")
@@ -423,6 +436,10 @@ func _insert_text_at_caret(text: String, color: Color = default_text_color) -> v
 			continue
 		if ch == "\t":
 			_insert_text_at_caret("    ")
+			continue
+		if ch == "\r":
+			get_active_logical_line().chars.clear()
+			caret_logical_index_x = 0
 			continue
 		insert_char_at_caret(ch, color, false)
 	recreate_display_lines_since_last_input_only()
